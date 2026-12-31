@@ -1,12 +1,5 @@
 name: package
 
-# scripts/package.sh of this repository on a macOS runner, with UniXNU, NativeMetal
-# and uefi-sheng checkouts beside it. Companion commits are pinned in
-# configs/companion-pins.toml so every release tag and main build reproduces its
-# exact source revisions zero-config on forks: uses public default platform seed
-# 00000001 (fresh Data init uses aks-data-identity=2; normal boots default to
-# aks-data-identity=1) and default account unixnu/password when secrets are unset.
-
 on:
   workflow_dispatch:
     inputs:
@@ -258,7 +251,7 @@ jobs:
         id: seed-key
         env:
           INPUT_SEED: ${{ inputs.unique_chip_id }}
-          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          SECRET_SEED: ""
           INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
         run: |
           SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
@@ -281,54 +274,10 @@ jobs:
               out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
           PY
 
-      - uses: actions/cache@v4
-        if: inputs.os == '27'
-        with:
-          path: UniXNU/.cache/apple-auth-deps
-          key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-${{ inputs.os }}
-
-      - uses: actions/cache/restore@v4
-        id: data-cache
-        if: steps.refs.outputs.uses_seed == 'true'
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-
-      - name: prepare preserved Data seed
-        if: steps.refs.outputs.uses_seed == 'true'
-        env:
-          INIT_DATA: ${{ inputs.init_data }}
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib, urllib.request
-          inputs = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('inputs', {})
-          path = pathlib.Path(os.environ['WORK_DIR']) / 'runtime/data.dbr'
-          url = (inputs.get('data_seed_url') or '').strip()
-          digest = (inputs.get('data_seed_sha256') or '').strip().lower()
-          if url:
-              print('::add-mask::' + url)
-              if not url.startswith('https://') or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-                  raise SystemExit('A seed URL requires HTTPS and its SHA-256')
-              with urllib.request.urlopen(url, timeout=120) as source:
-                  data = source.read(64 * 1024 * 1024 + 1)
-              if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
-                  raise SystemExit('Seed size or SHA-256 mismatch')
-              if path.exists() and path.read_bytes() != data:
-                  raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_bytes(data)
-          if not path.is_file() and os.environ['INIT_DATA'] != 'true':
-              raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
-          PY
-
       - name: package
         working-directory: device
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
-          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
           UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
           GITHUB_TOKEN: ${{ github.token }}
           INIT_DATA: ${{ inputs.init_data }}
@@ -337,10 +286,9 @@ jobs:
           RAM_TARGET: ${{ inputs.ram }}
           USES_SEED: ${{ steps.refs.outputs.uses_seed }}
         run: |
-          if [ -z "$UNIXNU_LAB_PASSWORD" ]; then
-            export UNIXNU_LAB_PASSWORD="password"
-            echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
-          fi
+          UNIXNU_LAB_PASSWORD="$(openssl rand -hex 16)"
+          echo "::add-mask::$UNIXNU_LAB_PASSWORD"
+          export UNIXNU_LAB_PASSWORD
           args=(
             --os "$OS_PROFILE"
             --page-size "$PAGE_SIZE"
@@ -353,24 +301,6 @@ jobs:
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
-
-      - uses: actions/cache/save@v4
-        if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-
-      - name: installation seed backup
-        if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: installation-seed-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-          retention-days: 1
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
 
       - name: images
         uses: actions/upload-artifact@v4
