@@ -183,6 +183,16 @@ jobs:
           path: uefi-sheng
           submodules: false
 
+      - name: Pin V4 native driver in both checkouts
+        run: |
+          set -eu
+          test "$(git -C UniXNU rev-parse HEAD)" = c2ed8a2608a9b2e791ea040fd1b7252d08bdba2c
+          test "$(git -C NativeMetal rev-parse HEAD)" = ad9c3c73d621cbc8bb000a9ad49753fbf02b0c12
+          git -C UniXNU/drivers/NativeMetal fetch --no-tags "$PWD/NativeMetal" ad9c3c73d621cbc8bb000a9ad49753fbf02b0c12
+          git -C UniXNU/drivers/NativeMetal checkout --detach ad9c3c73d621cbc8bb000a9ad49753fbf02b0c12
+          git -C UniXNU add drivers/NativeMetal
+          test "$(git -C UniXNU rev-parse :drivers/NativeMetal)" = ad9c3c73d621cbc8bb000a9ad49753fbf02b0c12
+
       - name: select Xcode
         run: |
           XCODE_DEV=""
